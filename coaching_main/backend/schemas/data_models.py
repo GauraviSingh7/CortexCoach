@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel
@@ -66,6 +66,22 @@ class RealTimeFeedback:
     emotion_source: Optional[str] = None
 
 
+@dataclass
+class SpeakerRevision:
+    """A correction to speaker labels on turns already emitted.
+
+    AssemblyAI re-clusters speakers as a session goes on and sends back the
+    turns whose labels changed. This travels down the same queue as
+    :class:`AudioChunk` so the orchestrator can rewrite the affected turns
+    in order, rather than racing the pipeline from another thread.
+    """
+
+    #: turn_order -> corrected diarization label.
+    revisions: Dict[int, str] = field(default_factory=dict)
+    #: diarization label -> role ("coach"/"coachee") after re-deciding.
+    roles: Dict[str, str] = field(default_factory=dict)
+
+
 class SessionReport(BaseModel):
     """Final session assessment."""
 
@@ -92,3 +108,36 @@ class SessionReport(BaseModel):
 
     #: Provenance per signal, e.g. {"emotion": "heuristic", ...}.
     analysis_sources: Dict[str, str] = {}
+
+    # The four below were computed all along but collapsed into
+    # ``coaching_effectiveness``' two scalars before they reached the report
+    # or the narrative pass, which is why a Gemini report could say less
+    # than the local analyzer knew.
+
+    #: {total, open, closed, powerful, ratio} over coach turns.
+    questioning: Dict[str, Any] = {}
+
+    #: {listening_indicators, reflections, by_move, frequency} over coach turns.
+    listening: Dict[str, Any] = {}
+
+    #: {average, trend, low_points} - only ``average`` used to survive.
+    engagement: Dict[str, Any] = {}
+
+    #: Dominant conversation themes, most prominent first.
+    themes: List[str] = []
+
+    #: Mentions per theme, including those below the prominence floor.
+    theme_breakdown: Dict[str, int] = {}
+
+    #: Standing caveat on ``learning_style_analysis``. VAK is reported
+    #: because the product has always reported it, but the learning-styles
+    #: hypothesis is not evidenced and there is no labelled corpus to train
+    #: against - so whichever path produced the numbers, they describe the
+    #: sensory language a client used rather than measuring a preference.
+    #: Carried in the report so a reader cannot see the figures without it.
+    learning_style_confidence: Dict[str, Any] = {}
+
+    #: Whether the coach/coachee split can be trusted. Diarization that
+    #: merges two voices onto one label makes every per-role number
+    #: misleading, and that used to be invisible in the report.
+    speaker_confidence: Dict[str, Any] = {}

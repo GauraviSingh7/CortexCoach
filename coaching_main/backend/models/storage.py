@@ -1,7 +1,6 @@
 import asyncio
 import json
 import logging
-import os
 from typing import Dict, List
 import uuid  # Add this line at the top
 
@@ -22,7 +21,9 @@ class ChromaDBStorage:
         import chromadb  # noqa: PLC0415 - optional dependency, see docstring
         from chromadb.config import Settings  # noqa: PLC0415
 
-        persist_directory = persist_directory or os.getenv("CHROMADB_PERSIST_DIR", "./.chromadb")
+        from backend.config import settings  # noqa: PLC0415 - avoids an import cycle
+
+        persist_directory = persist_directory or settings.chromadb_persist_dir
         # Telemetry off: chromadb 0.4.x calls posthog with an older signature
         # than the version it resolves to, so every client and collection
         # operation logs an ERROR traceback that has nothing to do with us.
@@ -98,3 +99,33 @@ class ChromaDBStorage:
             ),
         )
         return results.get("metadatas", [[]])[0]
+
+    async def delete_session(self, session_id: str) -> Dict[str, int]:
+        """Erase every stored trace of one session.
+
+        Coaching transcripts are stored here verbatim and unencrypted, so
+        there has to be a way to remove one. Returns how many records went
+        from each collection.
+
+        ``session_id`` is coerced to ``str`` deliberately: Chroma's ``where``
+        filter treats a dict value as an operator expression, so a non-string
+        reaching it would be interpreted rather than matched.
+        """
+        session_id = str(session_id)
+        loop = asyncio.get_event_loop()
+
+        def _delete() -> Dict[str, int]:
+            feedback = self.feedback_collection.get(where={"session_id": session_id})
+            reports = self.sessions_collection.get(where={"session_id": session_id})
+
+            feedback_ids = feedback.get("ids", []) or []
+            report_ids = reports.get("ids", []) or []
+
+            if feedback_ids:
+                self.feedback_collection.delete(ids=feedback_ids)
+            if report_ids:
+                self.sessions_collection.delete(ids=report_ids)
+
+            return {"chunks": len(feedback_ids), "reports": len(report_ids)}
+
+        return await loop.run_in_executor(None, _delete)

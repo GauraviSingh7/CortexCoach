@@ -1,0 +1,6 @@
+{
+  "emotion_recognition/model_weight.pth": "3980a1ee11c8d242b19960d5a4d14a552fea6aebcfec774b294d320e77507d31",
+  "interest_detection/engagement_pipeline.pkl": "0da0c534520a5bf9939c538cf0c83b8dd56eeeafec398d1dc0365f3e055a5d3f",
+  "sarcasm_detection/model_lstm.pkl": "237910d51f7421fab80654b1d358dde5c8c466e107172656a07872e274b25d1a",
+  "vak_inference/label_encoder.pkl": "57321c822cf3dc4db9ab24e715d89ae8ce12614592ed8ac4ea59e1c4caba0d6f"
+}

@@ -142,3 +142,144 @@ utterances come from the same speaker. Role assignment itself is now
 robust to which label the diarizer happens to pick (see
 `backend/models/speaker_router.py`), but merged turns cannot be recovered
 after the fact — check the warning before trusting per-turn metrics.
+
+---
+
+# Update — December 2026
+
+What changed, and what the measurements actually showed. The short
+version: **the audio plumbing is fixed, the emotion lexicon is
+substantially better, and three trained models were built, measured and
+rejected.**
+
+## 7. Trained text models do not transfer to coaching speech
+
+This is the headline finding and it is worth stating plainly, because the
+obvious next step — "train a model on a public dataset" — was tried three
+times and failed three times.
+
+The target domain is a coaching turn: long, reflective, often holding two
+feelings at once, and expressing emotion through *action and hedging*
+rather than feeling-words ("I could speak up earlier", "I hang back in
+meetings"). Public emotion corpora are none of those things.
+
+Measured on `tests/data/emotion_eval.json` — 20 hand-labelled coachee
+turns from the bundled session, scored by
+`training/eval_emotion_on_coaching.py`:
+
+| Approach | Held-out score on its own data | Top-1 on coaching turns |
+| --- | --- | --- |
+| Hand-written lexicon (`backend/analysis/emotion.py`) | n/a | **30%** → **75%** after the rework below |
+| TF-IDF + LogisticRegression on GoEmotions | macro-F1 **0.56** | **5%** |
+| `SamLowe/roberta-base-go_emotions` (fully trained, public) | strong on GoEmotions | **10%** |
+
+A properly trained RoBERTa reached 10%. The problem is the domain and the
+label space, not model capacity, so more compute would not have helped.
+
+The same pattern held for sarcasm. `training/train_sarcasm.py` retrains
+the shipped architecture on Sarcasm Headlines + tweets and reaches
+**macro-F1 0.866** on held-out data. On the bundled session it caught
+**0 of 2** sarcastic turns and raised **10 false positives**, against the
+rule-based detector's 2 of 2 with none
+(`training/eval_sarcasm_on_coaching.py`). The 20-token input length does
+not help: a coaching turn is far longer than a headline.
+
+**None of these artifacts were shipped.** The training scripts are kept,
+documented and runnable, because the work is reusable the moment
+coaching-domain labelled data exists — which is the actual blocker.
+
+**To unblock properly:** 300–500 hand-labelled coaching turns. Nothing
+less will beat the lexicon.
+
+## 8. Emotion lexicon reworked for coaching register
+
+Rather than ship a worse model, the lexicon was extended where the
+measurements said it was weak. It was abstaining on **12 of 20** turns,
+because it only recognised explicit feeling-words.
+
+* Coaching-register vocabulary added for `hopeful` (commitment and option
+  language), `anxious` (self-protective hedging), `conflicted`
+  (mid-realisation), `frustrated` (grievance).
+* Negation scoping fixed. A clause-wide check suppressed "hurts" in
+  *"because caring and then not getting it hurts more"* and the turn read
+  as having no emotion at all. Negation now scopes forward, within a
+  4-word window, and stops at a pronoun — which is what separates
+  *"didn't really feel great"* (negated) from *"not getting it hurts"*
+  (not).
+
+Result: top-1 **30% → 75%**, top-2 **35% → 90%**, abstentions **12 → 1**.
+Locked in by `test_emotion_lexicon_covers_coaching_register` and
+`test_emotion_rarely_abstains_on_coaching_speech`.
+
+Still a lexicon, still reported as `heuristic`. It is simply the best
+thing measured.
+
+## 9. Audio is now plumbed end to end (supersedes item 4's first blocker)
+
+`AudioChunk.audio_data` is populated:
+
+* **File mode** — `backend/models/audio_slicing.py` decodes the source to
+  16 kHz mono PCM and slices each utterance by its start/end.
+* **Live mode** — `AudioProcessor` keeps a bounded 120-second rolling PCM
+  buffer and hands each finished turn its trailing span. Approximate by
+  construction: AssemblyAI reports turn duration, not where the turn sat
+  in our capture stream. Good enough for prosody, not for word alignment.
+* **Replay mode** — no audio exists; `audio_data` stays `None` and
+  callers fall back to text, as before.
+
+`training/train_audio_emotion.py` trains a prosodic classifier over
+40 log-mel bands from RAVDESS/CREMA-D, and the emotion adapter fuses it
+with the text reading when the artifact is present. **It has not been
+run** — it needs a ~3 GB download — so audio emotion remains unavailable
+until someone runs it. Note the caveat recorded in the script: those are
+*acted* corpora, and acted speech is its own domain-transfer risk.
+
+The second blocker on item 4 is unchanged: the engagement pipeline's
+9744-feature extraction is still undocumented, so populated audio does
+not by itself revive that model.
+
+## 10. VAK: trained, and still not a measurement
+
+`training/train_vak.py` fine-tunes DistilBERT on utterances weak-labelled
+by a sensory-predicate lexicon. That gives broader coverage than keyword
+matching — it recognises sensory language the word list misses.
+
+It cannot be more *valid* than the lexicon it learned from, because that
+lexicon was its only ground truth. More fundamentally, the VAK learning
+styles hypothesis — that matching instruction to a preferred modality
+improves learning — has repeatedly failed to replicate, so there is no
+correct answer to train toward and no public labelled corpus.
+
+Treat the output as a description of the sensory language a client used,
+not as a measured learning preference. It is reported with
+`low_confidence` set for that reason.
+
+## 11. Trained weights are reproduced, not committed
+
+The VAK checkpoint is ~255 MB. GitHub rejects any single file over
+100 MB, so it cannot be committed as an ordinary git object, and Git LFS
+would consume a quarter of the free quota for an artifact that is
+regenerated from a fixed seed in about twenty minutes.
+
+So transformer checkpoints are gitignored and reproduced instead:
+
+```bash
+python training/train_vak.py --epochs 1 --max-per-class 1200 --batch-size 32
+python training/write_checksums.py
+```
+
+The adapter detects the result and reports `trained` with no code change;
+without it the heuristic runs, which is a working state rather than a
+broken one. `metrics_vak.json` **is** committed, so a model's measured
+quality stays in the repository even when its weights do not.
+
+The three smaller artifacts (`model_lstm.pkl` 45 MB,
+`engagement_pipeline.pkl` 41 MB, `model_weight.pth`) are under the limit
+and remain tracked as before.
+
+`models/checksums.json` deliberately omits untracked weights.
+Pinning them would protect nothing — they are not distributed — and would
+actively break a legitimate retrain, because CPU float reductions are not
+bit-deterministic across thread schedules, so a correct retrain can
+produce a different digest and the integrity check would then refuse to
+load it.

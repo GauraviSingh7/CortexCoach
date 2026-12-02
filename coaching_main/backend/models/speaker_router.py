@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from backend.analysis.text import has_any, is_question, matched_terms, word_count
 
@@ -52,6 +52,13 @@ _COACHEE_MARKERS = (
 
 #: Final turns required from a speaker before its role is locked.
 _MIN_TURNS_TO_LOCK = 3
+
+#: A split this lopsided is diarization failure, not a quiet coachee.
+#: Calibrated on the observed failures: a 20/20 session reported as
+#: 36/4, and the reviewer's 18/4. Both must trip it, so the minority
+#: bound is inclusive.
+_LOPSIDED_SHARE = 0.78
+_LOPSIDED_MIN_TURNS = 4
 
 
 @dataclass
@@ -133,6 +140,68 @@ class SpeakerRouter:
             if self._ready_to_lock():
                 self._locked = True
                 logger.info("Speaker roles locked: %s", self._roles)
+
+    def reset_evidence(self) -> None:
+        """Discard accumulated evidence so it can be rebuilt.
+
+        Used when AssemblyAI revises its speaker clustering: the evidence
+        gathered under the old labels describes a speaker split that the
+        service has since retracted, so re-deciding on top of it would mix
+        two incompatible clusterings. The pin, if any, survives.
+        """
+        self._evidence.clear()
+        self._roles = {}
+        self._locked = False
+
+    def split_confidence(self) -> Dict[str, Any]:
+        """Describe how believable the current coach/coachee split is.
+
+        Role assignment is winner-take-all: the highest-scoring speaker
+        becomes the coach and everyone else the coachee. That is right when
+        diarization separated the voices, and badly wrong when it merged
+        them - a merged label holds all the coach's questions, wins
+        outright, and the handful of correctly-split turns become the only
+        coachee turns. A 20/20 session then reports as 36/4.
+
+        This cannot be fixed from the labels alone, so it is reported
+        instead of silently trusted: ``/session/status`` and the report both
+        carry it, and the dashboard shows a warning.
+        """
+        turns = {sid: ev.turns for sid, ev in self._evidence.items()}
+        total = sum(turns.values())
+
+        result: Dict[str, Any] = {
+            "speakers": len(turns),
+            "turns_per_speaker": dict(turns),
+            "total_turns": total,
+            "pinned": self.pinned,
+            "low_confidence": False,
+            "reason": None,
+        }
+
+        if self.pinned is not None or total == 0:
+            # A pinned coach is the caller's assertion, not a guess.
+            return result
+
+        if len(turns) < 2:
+            result["low_confidence"] = True
+            result["reason"] = (
+                "Diarization reported a single speaker, so coach and coachee "
+                "could not be separated. Per-speaker metrics are unreliable."
+            )
+            return result
+
+        ordered = sorted(turns.values(), reverse=True)
+        dominant_share = ordered[0] / total
+        if dominant_share > _LOPSIDED_SHARE and ordered[1] <= _LOPSIDED_MIN_TURNS:
+            result["low_confidence"] = True
+            result["reason"] = (
+                f"One speaker holds {dominant_share:.0%} of turns and the next "
+                f"has only {ordered[1]}. Diarization most likely merged two "
+                f"voices onto one label; per-speaker metrics are unreliable."
+            )
+
+        return result
 
     def role_for(self, speaker_id: Optional[str], text: str = "") -> str:
         """Role for a diarized speaker id.

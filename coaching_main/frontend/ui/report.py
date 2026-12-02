@@ -9,6 +9,7 @@ from ui.panels import (
     render_model_status,
     render_provenance,
 )
+from ui.thresholds import format_metric
 
 
 def render_session_report():
@@ -39,8 +40,7 @@ def render_session_report():
 
     eff = report.get('coaching_effectiveness') or {}
     def _fmt(metric_key):
-        v = eff.get(metric_key)
-        return f"{v:.2f}" if isinstance(v, (int, float)) and v > 0 else "Not Available"
+        return format_metric(eff.get(metric_key))
 
     with col1:
         st.metric("Overall Effectiveness", _fmt('overall'))
@@ -78,6 +78,15 @@ def render_session_report():
         v1.metric("Visual", f"{vak.get('visual', 0):.0%}")
         v2.metric("Auditory", f"{vak.get('auditory', 0):.0%}")
         v3.metric("Kinesthetic", f"{vak.get('kinesthetic', 0):.0%}")
+
+        # Shown with the figures, not tucked away: three percentages look
+        # like a measurement, and this is not one.
+        confidence = report.get('learning_style_confidence') or {}
+        if confidence.get('low_confidence'):
+            st.caption(
+                f"⚠️ Low confidence — {confidence.get('reason', '')} "
+                f"{confidence.get('caveat', '')}"
+            )
     else:
         st.subheader("👁️👂✋ Learning Style (VAK)")
         st.info("Insufficient Data")

@@ -11,13 +11,20 @@ python-multipart==0.0.6
 # v3 streaming API. The 1.0 release removed `assemblyai.extras`, which is
 # where MicrophoneStream used to live - audio_processor.py now supplies its
 # own PyAudio frame generator, so both the 0.6x and 1.x lines work.
-assemblyai>=0.65.0,<2.0
+# Live capture uses the v3 streaming client; file mode uses the v2 batch
+# Transcriber. Both ship in 1.x, so pin the floor there rather than
+# spanning two SDK generations.
+assemblyai>=1.0,<2.0
 pyaudio==0.2.14
 numpy==1.26.4
 websockets>=11.0
 
 # AI/ML Models
-google-generativeai>=0.8.0  # required for gemini-2.5-flash; older versions only support gemini-1.5-*
+# google-generativeai was deprecated on 30 November 2025 and is no longer
+# maintained. google-genai is its replacement. Model ids are configured,
+# not pinned in code - gemini-2.5-flash, which this project hardcoded,
+# shut down on 1 December 2026. See GEMINI_MODEL in .env.example.
+google-genai>=1.7.0
 torch>=2.4.0
 torchaudio>=2.4.0
 transformers>=4.44.0        # needed by models/vak_inference once weights are supplied
@@ -43,7 +50,7 @@ websocket-client==1.6.4
 
 # Utilities
 python-dotenv==1.0.0
-pydantic==2.5.0
+pydantic>=2.5,<3
 requests==2.31.0
 
 # ---------------------------------------------------------------------------

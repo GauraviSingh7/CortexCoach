@@ -1,0 +1,42 @@
+[tool.pytest.ini_options]
+# Without pythonpath, `backend.*` imports only resolve when pytest happens to
+# be invoked from this directory. testpaths keeps collection off the models
+# directory, which contains multi-megabyte pickles and no tests.
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+# pytest-asyncio warns on every run until this is set explicitly.
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = [
+    # chromadb 0.4.x and sklearn pickle-version warnings are expected and
+    # documented in docs/compatibility.md; they are not signal here.
+    "ignore::DeprecationWarning",
+    "ignore::UserWarning",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+exclude = ["models", "frontend-web", ".chromadb", "reports", "uploads"]
+
+[tool.ruff.lint]
+# Deliberately narrow. The codebase predates any linter, and turning on the
+# full modernisation set flags ~300 cosmetic items (typing.Dict -> dict,
+# trailing whitespace) that would bury real changes in review noise. These
+# rules catch actual defects: undefined names, unused imports, bare excepts,
+# mutable defaults, duplicate set members. Widen it once the backlog is paid
+# down, not before.
+select = ["E4", "E7", "E9", "F", "B", "I"]
+ignore = [
+    "E501",   # line length
+    "B008",   # FastAPI's Depends()/File()/Query() defaults are the documented idiom
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Streamlit's entry point has to extend sys.path before it can import the
+# ui package, so its imports genuinely cannot all sit at the top.
+"frontend/streamlit_app.py" = ["E402"]
+# Tests assert on hardcoded fixtures and use asserts by definition.
+"tests/*" = ["S101"]
+# The training scripts load datasets from disk and pickle their own output.
+"training/*" = ["S101", "S301"]

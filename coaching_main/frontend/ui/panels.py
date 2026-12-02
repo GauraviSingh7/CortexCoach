@@ -13,6 +13,11 @@ from typing import Any, Dict, Optional
 
 import streamlit as st
 
+# format_metric used to live here; it moved to ui/thresholds.py so
+# report.py could share it rather than keep a second copy. Imported
+# (and re-exported via __all__) so existing callers are unaffected.
+from ui.thresholds import format_metric
+
 _STATE_BADGE = {
     "trained": ("🟢", "Trained model"),
     "heuristic": ("🟡", "Rule-based heuristic"),
@@ -102,9 +107,4 @@ def render_grow_coverage(coverage: Dict[str, Any]) -> None:
     if missing:
         st.info("Phases not reached in this session: " + ", ".join(missing))
 
-
-def format_metric(value: Any, digits: int = 2) -> str:
-    """Render a metric, or say plainly that it is unavailable."""
-    if isinstance(value, (int, float)) and value > 0:
-        return f"{value:.{digits}f}"
-    return "Not Available"
+__all__ = [name for name in dir() if name.startswith("render_")] + ["format_metric"]

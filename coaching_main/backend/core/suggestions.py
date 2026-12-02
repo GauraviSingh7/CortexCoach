@@ -120,7 +120,11 @@ class SuggestionBuilder:
                 f"Current GROW phase: {grow_phase.phase}\n{sarcasm_note}\n\n"
                 "Provide ONE specific, actionable suggestion (max 15 words)."
             )
-            response = await self.gemini_analyzer.model.generate_content_async(prompt)
+            # google-genai: generation goes through the client, with the
+            # model named per call rather than bound at construction.
+            response = await self.gemini_analyzer.client.aio.models.generate_content(
+                model=self.gemini_analyzer.model_name, contents=prompt
+            )
             text = (response.text or "").strip().replace("\n", " ")[:150]
             return f"AI: {text}" if text else None
         except Exception as exc:

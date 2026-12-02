@@ -68,6 +68,21 @@ class FeedbackBroadcaster:
             "error": error,
         })
 
+    async def send_speaker_revision(
+        self, roles: Dict[str, str], corrected: int
+    ) -> None:
+        """AssemblyAI re-clustered speakers; earlier turns were relabelled.
+
+        The dashboard has already rendered those turns with the old
+        labels, so it needs telling rather than quietly diverging from
+        the report it will be handed at the end.
+        """
+        await self.send({
+            "type": "speaker_revision",
+            "roles": roles,
+            "corrected_turns": corrected,
+        })
+
     async def send_turn(
         self,
         chunk: AudioChunk,
