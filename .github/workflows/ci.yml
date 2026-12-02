@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: coaching_main
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The model artifacts are LFS-tracked and large. The test suite
+          # exercises the heuristics and pipeline logic, not the weights,
+          # so skip the download and keep CI minutes down.
+          lfs: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install test dependencies
+        # Deliberately not the full requirements.txt: torch, tensorflow and
+        # chromadb are hundreds of megabytes and nothing under tests/ imports
+        # them. Add a package here when a test actually needs it.
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio ruff
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Test
+        run: python -m pytest tests
