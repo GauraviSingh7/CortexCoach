@@ -29,9 +29,14 @@ jobs:
         # Deliberately not the full requirements.txt: torch, tensorflow and
         # chromadb are hundreds of megabytes and nothing under tests/ imports
         # them. Add a package here when a test actually needs it.
+        #
+        # python-dotenv is needed because tests/test_security.py imports
+        # backend.config. That import is guarded so the module still works
+        # without it, but CI should exercise the real .env path rather than
+        # the fallback.
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pytest-asyncio ruff
+          pip install pytest pytest-asyncio ruff python-dotenv
 
       - name: Lint
         run: ruff check .

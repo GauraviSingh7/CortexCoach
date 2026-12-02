@@ -23,7 +23,16 @@ from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional
 
-from dotenv import load_dotenv
+try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover - exercised by the CI test job
+    # python-dotenv is a convenience for local development: it reads
+    # coaching_main/.env into the environment. Everything here falls back to
+    # os.getenv, so the module must import and work without it - a test run
+    # that installs only pytest should not fail on a missing .env reader.
+    def load_dotenv(*_args, **_kwargs) -> bool:
+        return False
+
 
 #: Repository-relative root of the application package (``coaching_main/``).
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
