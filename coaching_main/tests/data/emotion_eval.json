@@ -1,0 +1,31 @@
+{
+  "_about": {
+    "what": "Hand-labelled coachee emotions for the bundled 40-turn sample session.",
+    "why": "GoEmotions is short Reddit comments; coaching turns are long, reflective and mixed. A model can score well on held-out GoEmotions and still be worse than the lexicon on this domain, so model selection is decided here, not on the training distribution.",
+    "caveats": "20 examples, one annotator, drawn from a single scripted session. Enough to catch a model that is clearly wrong on this register; not enough to rank two close models. Turns 18 and 6 are the least certain.",
+    "labels": ["anxious", "conflicted", "excited", "frustrated", "happy", "hopeful", "relieved", "sad"],
+    "turn": "1-indexed into tests/fixtures.py::TURNS"
+  },
+  "examples": [
+    {"turn": 2,  "emotion": "frustrated", "note": "passed over three cycles"},
+    {"turn": 4,  "emotion": "conflicted", "note": "'it's just a blur'"},
+    {"turn": 6,  "emotion": "hopeful",    "note": "describes the role she wants; least certain label"},
+    {"turn": 8,  "emotion": "frustrated", "note": "sarcastic recounting of the review"},
+    {"turn": 10, "emotion": "frustrated", "note": "'clearly that worked out great for me'"},
+    {"turn": 12, "emotion": "conflicted", "note": "'it stings to hear, but it sounds right'"},
+    {"turn": 14, "emotion": "anxious",    "note": "'I feel a bit exposed'"},
+    {"turn": 16, "emotion": "anxious",    "note": "'I stay quiet unless I'm a hundred percent sure'"},
+    {"turn": 18, "emotion": "conflicted", "note": "'Right, sorry'; least certain label"},
+    {"turn": 20, "emotion": "relieved",   "note": "'weirdly a relief'"},
+    {"turn": 22, "emotion": "hopeful",    "note": "generating options"},
+    {"turn": 24, "emotion": "hopeful",    "note": "more options, forward-looking"},
+    {"turn": 26, "emotion": "excited",    "note": "'genuinely excites me'"},
+    {"turn": 28, "emotion": "sad",        "note": "'caring and then not getting it hurts more'"},
+    {"turn": 30, "emotion": "hopeful",    "note": "commits to a first step"},
+    {"turn": 32, "emotion": "anxious",    "note": "'before I lose my nerve'"},
+    {"turn": 34, "emotion": "hopeful",    "note": "defines success"},
+    {"turn": 36, "emotion": "hopeful",    "note": "'a nine'"},
+    {"turn": 38, "emotion": "hopeful",    "note": "removes the last obstacle"},
+    {"turn": 40, "emotion": "relieved",   "note": "'way lighter'"}
+  ]
+}

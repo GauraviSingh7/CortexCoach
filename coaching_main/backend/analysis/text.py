@@ -27,7 +27,7 @@ STOP_WORDS = frozenset({
     "there", "their", "them", "then", "than", "about", "just", "like",
     "really", "actually", "yeah", "okay", "right", "well", "some", "which",
     "because", "from", "into", "over", "such", "very", "more", "most",
-    "into", "also", "here", "were", "with",
+    "also", "here",
 })
 
 _WORD_RE = re.compile(r"[a-z0-9']+")
