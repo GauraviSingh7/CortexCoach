@@ -81,12 +81,21 @@ production code path.
    ```
 
 4. **Set up environment variables:**
-   
-   Create a `.env` file in the `coaching_main` directory:
-   ```env
-   ASSEMBLYAI_API_KEY=your_assemblyai_api_key_here
-   GEMINI_API_KEY=your_gemini_api_key_here
+
+   Copy the template and fill it in:
+   ```bash
+   cp .env.example .env
    ```
+
+   Only two values matter to start:
+   ```env
+   ASSEMBLYAI_API_KEY=your_assemblyai_api_key_here   # live and file modes
+   GEMINI_API_KEY=your_gemini_api_key_here           # optional, prose only
+   ```
+
+   `.env.example` documents everything else — CORS origins, upload limits,
+   the Gemini model id, where ChromaDB writes. Every one of them has a
+   working default, so replay mode runs with no `.env` at all.
    
    Or export them in your shell:
    ```bash
@@ -185,11 +194,47 @@ If you have multiple microphones, you can select a specific device:
 
 ### Backend Configuration
 
-Edit `backend/config/settings.py` to customize:
-- Logging levels
-- Model parameters
-- API timeouts
-- Database settings
+All configuration is environment-driven and resolved in
+`backend/config/settings.py`. Set values in `.env` rather than editing
+code — see `.env.example` for the annotated list.
+
+### Security — read before exposing this
+
+The API has **no authentication**. It is built to run on your own machine
+and the defaults assume that:
+
+- It binds `127.0.0.1`, not `0.0.0.0`. Overriding `HOST` publishes an
+  unauthenticated API to your whole network.
+- CORS is an explicit allow-list (the two local dashboards), not `*`.
+- The WebSocket checks `Origin` before accepting. CORS does not apply to
+  WebSockets, so this is the only thing standing between a page you visit
+  and a live transcript of a private coaching session.
+- Uploads are extension-checked, size-capped and renamed; the client's
+  filename is never used as a path.
+- Replay transcripts may only be read from `TRANSCRIPT_ROOTS`.
+- Model artifacts are checksummed against `models/checksums.json` before
+  being unpickled. Run `python training/write_checksums.py` after any
+  deliberate change to a model file.
+
+**ChromaDB stores verbatim transcripts, unencrypted**, under
+`CHROMADB_PERSIST_DIR` (default `.chromadb/`), and reports land in
+`reports/` as plain JSON. Coaching sessions are sensitive. Put those
+directories somewhere you are comfortable with, and use
+`DELETE /session/{session_id}` to purge a session rather than deleting
+files by hand.
+
+### Retraining the models
+
+`training/` holds one script per model, each writing into the path its
+adapter already probes. Read `docs/known-gaps.md` first — three trained
+models were built, measured and **rejected** because public datasets do
+not transfer to coaching speech, and the scripts record what was tried:
+
+```bash
+python training/train_emotion_text.py --dry-run    # metrics, writes nothing
+python training/eval_emotion_on_coaching.py        # the test that decides
+python training/write_checksums.py                 # after any model change
+```
 
 ## 🐛 Troubleshooting
 

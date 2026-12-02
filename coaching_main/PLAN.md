@@ -38,52 +38,84 @@ Live and file modes do need keys. Copy `coaching_main/.env.example` to
 `GEMINI_API_KEY` (optional — it only rewrites prose; the numbers are
 computed locally either way).
 
-Tests: `python -m pytest tests -q` from `coaching_main` (22 pass).
-Ignore `test_file_mode.py` / `test_wav_file.py` at the top level — stale
-manual scripts with a hardcoded path from another machine.
+Tests: `python -m pytest tests` from `coaching_main` (49 pass).
+Linting: `ruff check .` — both run in CI (`.github/workflows/ci.yml`).
 
 ## State of play
 
-A reviewer filed 14 findings. Ten are fixed and have regression tests
-named after them in `tests/test_regressions.py` — GROW percentages summing
-to 100%, even speaker splits, sarcasm detection, digression markers,
-listening scores, theme false positives, and honest model-status
-reporting among them.
+A reviewer filed 14 findings. **All 14 are now addressed**, though not all
+by writing a model — three were addressed by measuring a model and
+deciding not to ship it. `docs/known-gaps.md` has the detail; the summary:
 
-**The four that remain are all the same problem: no trained model
-actually runs.** All four score with documented rule-based heuristics
-instead. This is not a wiring bug — each adapter detects its artifact and
-flips itself from `heuristic` to `trained` with no code change. The
-artifacts are missing or unusable:
+| Finding | Where it stands |
+| --- | --- |
+| 1 Emotion always neutral | Fixed, then improved: 30% → **75%** top-1 on hand-labelled coaching turns |
+| 2 Trained models not used | Three trained, all measured worse than the heuristics on this domain. Not shipped, scripts kept |
+| 3 Sarcasm misses | Fixed; rule-based catches both, zero false positives |
+| 4 Speaker split wrong | Correct on clean labels; merged diarization now flagged `low_confidence` instead of reported as fact |
+| 5/6 GROW percentages and phases | Fixed; sums to 100%, all four phases |
+| 7 Listening 0.0 | Fixed; 0.7 frequency |
+| 8 Model status misleading | Fixed; three-valued state with a blocking reason |
+| 9 VAK by coincidence | Trained (weak supervision), shipped `low_confidence` — see known-gaps 10 |
+| 10 Digression conservative | Fixed |
+| 11 Theme false positives | Fixed |
+| 12 Turns dropped | Fixed: stop drains the queue, turns dedupe on `turn_order`, failed analysis no longer half-commits |
+| 13 Audio not analysed | Plumbing **done** (file + live); the audio model is written but unrun (~3 GB download) |
+| 14 Gemini missing metrics | Fixed; themes, engagement detail and the questioning/listening breakdowns now reach the prompt |
 
-| Model | Blocked by | To unblock |
+Two things the review did not catch, both since fixed:
+
+* **Gemini was dead.** `gemini-2.5-flash` was hardcoded and reached its
+  shutdown date on 1 December 2026; the SDK (`google-generativeai`) was
+  deprecated in November 2025. Now on `google-genai` with the model id in
+  configuration.
+* **The backend was unauthenticated with an RCE path** — the upload route
+  wrote the client's filename verbatim, and model pickles load at startup.
+  Closed, along with CORS `*`, an arbitrary-file-read via `transcript_path`,
+  and an unchecked WebSocket. See the Security section of the README.
+
+## The one thing worth knowing before you retrain anything
+
+**Public text datasets do not transfer to coaching speech.** This was
+tested three times, not assumed:
+
+| | own held-out score | top-1 on coaching turns |
 | --- | --- | --- |
-| Sarcasm | Keras tokenizer from training was never shipped, so text can't be mapped to its 30k vocab | Drop `tokenizer.pkl` or `word_index.json` into `models/sarcasm_detection/`. **No retraining** |
-| VAK | Config, vocab, tokenizer, label encoder all present — weights absent | Find `model.safetensors` / `pytorch_model.bin`. **No retraining if it exists** |
-| Emotion | `model_weight.pth` is a 40-feature *audio* graph-conv net; it cannot score text, which is the only input the pipeline carries | Train a text emotion classifier, or supply the training-time graph construction + audio extractor |
-| Engagement | Real RandomForest over 9744 audio features, but the extraction is undocumented *and* `AudioChunk.audio_data` is never populated anywhere | Populate audio in `audio_processor.py` / `file_audio_processor.py`, and get the feature extractor |
+| lexicon | n/a | **75%** |
+| TF-IDF on GoEmotions | macro-F1 0.56 | 5% |
+| public RoBERTa GoEmotions | strong | 10% |
 
-Nothing degrades silently: `GET /model-status`, the startup logs and the
-dashboard panel all report per-model state, artifacts found/missing, and
-a specific blocking reason. Every heuristic value is labelled as such in
-the report via `analysis_sources`.
+Sarcasm went the same way: macro-F1 0.866 on headlines, 0 of 2 caught and
+10 false positives on the real session.
+
+So every training script is gated by a domain eval
+(`training/eval_emotion_on_coaching.py`,
+`training/eval_sarcasm_on_coaching.py`) that compares against the
+heuristic it would replace, and refuses to recommend shipping if it
+loses. Run those before trusting any new artifact. The real unblocker is
+300–500 hand-labelled coaching turns; nothing less will beat the lexicon.
 
 ## Suggested order of work
 
-1. **Chase the two missing files first** — the sarcasm tokenizer and the
-   VAK weights. Both are pure retrieval, no training, and each one flips
-   a model to `trained` immediately. Best effort-to-payoff in the repo.
-2. **Decide on emotion.** Either commission a text classifier, or accept
-   text-only lexicon scoring as a documented limitation. Don't start here
-   without that decision — it's the only item that genuinely needs a
-   model trained.
-3. **Audio plumbing** (`AudioChunk.audio_data`) if engagement or
-   audio-based emotion matter. This is real work and unlocks nothing on
-   its own — the engagement feature extractor is still needed alongside it.
-4. **Digression via embeddings.** Currently marker-based and deliberately
-   so; token overlap produced false positives on two thirds of a clean
-   session. Cosine similarity against a rolling topic centroid would do it
-   properly. Lowest priority, clearly scoped.
+1. **Hand-label coaching turns.** The single highest-value thing left.
+   `tests/data/emotion_eval.json` is a 20-row start; 300–500 would make
+   fine-tuning viable and would immediately pay off for emotion and sarcasm.
+2. **Run the audio training** if vocal cues matter:
+   `python training/train_audio_emotion.py --data-dir <ravdess-or-crema>`.
+   The plumbing is done, so the artifact is all that is missing. Note those
+   are acted corpora — check the domain gap before trusting it.
+3. **The engagement feature extractor** is still undocumented. Populated
+   audio alone does not revive `engagement_pipeline.pkl`.
+4. **Digression via embeddings.** Still marker-based and deliberately so.
+   Lowest priority, clearly scoped.
+5. **Git LFS for the model pickles** — `model_lstm.pkl` (47 MB) and
+   `engagement_pipeline.pkl` (43 MB) are committed as ordinary blobs. They
+   belong in LFS, but adding the pattern to `.gitattributes` does **not**
+   convert files already in history: it just makes the next checkout write
+   a pointer stub over the real file, which is exactly what happened when
+   this was tried. Doing it properly needs `git lfs migrate`, a history
+   rewrite that has to be coordinated with everyone holding a clone, so it
+   is left as a deliberate decision rather than a quiet one.
 
 ## Things worth knowing before you change anything
 
