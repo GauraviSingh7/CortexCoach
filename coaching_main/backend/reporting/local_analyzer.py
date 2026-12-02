@@ -65,6 +65,9 @@ class LocalAnalyzer:
             "grow_coverage": analysis.grow_coverage,
             "emotional_journey": emotion_analysis.emotional_journey(feedback_history),
             "learning_style_analysis": vak_analysis.average_styles(vak_scores),
+            "learning_style_confidence": self._vak_confidence(
+                session_data.get("analysis_sources", {}), vak_scores
+            ),
             "key_insights": build_insights(analysis),
             "coaching_effectiveness": quality_analysis.effectiveness(
                 analysis.questions, analysis.listening,
@@ -158,6 +161,57 @@ class LocalAnalyzer:
         return result
 
     # -- fallback ----------------------------------------------------------
+
+    @staticmethod
+    def _vak_confidence(sources: Dict[str, str], vak_scores) -> Dict[str, Any]:
+        """Why the VAK figures should be read cautiously, whatever produced them.
+
+        Both paths are low confidence, for different reasons, and the
+        report says which:
+
+        * the heuristic matches sensory keywords, so it reflects word
+          choice and nothing more;
+        * the trained model was fine-tuned on labels derived from that same
+          keyword lexicon, so it generalises the word list but cannot be
+          more valid than it.
+
+        Underneath both: the VAK learning-styles hypothesis has repeatedly
+        failed to replicate, so there is no correct answer to measure
+        against. This is stated rather than implied.
+        """
+        source = (sources or {}).get("vak", "heuristic")
+        scored_turns = len([
+            v for v in (vak_scores or [])
+            if isinstance(v, dict) and float(v.get("confidence", 0.0)) > 0.0
+        ])
+
+        # analysis_sources uses turn_processor.MODEL ("model"); the model
+        # status vocabulary uses "trained". Accept both, or the trained
+        # path silently gets the heuristic explanation.
+        if source in ("model", "trained"):
+            reason = (
+                "Fine-tuned on utterances weak-labelled by a sensory-predicate "
+                "lexicon, so it generalises that lexicon but is no more valid "
+                "than it."
+            )
+        else:
+            reason = (
+                "Keyword matching over sensory predicates - reflects word "
+                "choice only."
+            )
+
+        return {
+            "low_confidence": True,
+            "source": source,
+            "scored_turns": scored_turns,
+            "reason": reason,
+            "caveat": (
+                "VAK learning styles are not an evidenced construct and there "
+                "is no labelled corpus to train against. Read these figures as "
+                "a description of the sensory language used, not as a measured "
+                "learning preference."
+            ),
+        }
 
     @staticmethod
     def empty_report(session_data: Dict[str, Any]) -> Dict[str, Any]:

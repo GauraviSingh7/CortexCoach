@@ -78,6 +78,15 @@ def render_session_report():
         v1.metric("Visual", f"{vak.get('visual', 0):.0%}")
         v2.metric("Auditory", f"{vak.get('auditory', 0):.0%}")
         v3.metric("Kinesthetic", f"{vak.get('kinesthetic', 0):.0%}")
+
+        # Shown with the figures, not tucked away: three percentages look
+        # like a measurement, and this is not one.
+        confidence = report.get('learning_style_confidence') or {}
+        if confidence.get('low_confidence'):
+            st.caption(
+                f"⚠️ Low confidence — {confidence.get('reason', '')} "
+                f"{confidence.get('caveat', '')}"
+            )
     else:
         st.subheader("👁️👂✋ Learning Style (VAK)")
         st.info("Insufficient Data")

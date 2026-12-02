@@ -236,6 +236,19 @@ python training/eval_emotion_on_coaching.py        # the test that decides
 python training/write_checksums.py                 # after any model change
 ```
 
+Transformer checkpoints are **gitignored and reproduced**, not committed —
+255 MB exceeds GitHub's per-file limit, and every script fixes its seed.
+To restore the trained VAK model on a fresh clone:
+
+```bash
+python training/train_vak.py --epochs 1 --max-per-class 1200 --batch-size 32
+python training/write_checksums.py
+```
+
+Without it the VAK heuristic runs, which is a working state. The metrics
+JSON beside each model is committed, so measured quality stays in the
+repository even where the weights do not.
+
 ## 🐛 Troubleshooting
 
 ### Common Issues

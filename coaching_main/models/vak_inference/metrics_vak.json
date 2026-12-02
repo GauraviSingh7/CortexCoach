@@ -1,0 +1,16 @@
+{
+  "accuracy": 0.9666666666666667,
+  "epochs": 1,
+  "labels": [
+    "Auditory",
+    "Kinesthetic",
+    "Visual"
+  ],
+  "macro_f1": 0.9666317275790677,
+  "model": "distilbert-base-uncased fine-tune",
+  "seed": 20261202,
+  "supervision": "weak - sensory-predicate lexicon over DailyDialog",
+  "test_examples": 720,
+  "train_examples": 2880,
+  "validity_caveat": "Trained on lexicon-derived labels, so it generalises the lexicon but cannot be more valid than it. VAK learning styles are not an evidenced construct; treat output as a descriptive summary of sensory language, not a measured learning preference."
+}

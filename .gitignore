@@ -129,9 +129,21 @@ celerybeat-schedule
 celerybeat.pid
 
 # ==========================================
-# Optional: Large Model Files
+# Trained model weights
 # ==========================================
-# Uncomment if models are downloaded separately
-# *.pth
-# *.pkl
-# *.safetensors
+# Transformer checkpoints are too large for a plain git object - GitHub
+# rejects any single file over 100 MB, and the VAK checkpoint is ~255 MB.
+# They are reproducible instead: every training script fixes its seed, so
+# one command regenerates the artifact bit-for-bit. See docs/known-gaps.md.
+#
+#   python training/train_vak.py --epochs 1 --max-per-class 1200 --batch-size 32
+#
+# The metrics JSON beside each one IS committed, so a model's measured
+# quality stays in the repository even when its weights do not.
+coaching_main/models/**/model.safetensors
+coaching_main/models/**/pytorch_model.bin
+coaching_main/models/**/audio_emotion_model.pkl
+coaching_main/models/**/audio_label_encoder.pkl
+
+# The smaller artifacts (model_lstm.pkl 45 MB, engagement_pipeline.pkl
+# 41 MB, model_weight.pth) are under the limit and remain tracked.

@@ -17,6 +17,7 @@ you.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -27,8 +28,47 @@ from backend.security import file_digest  # noqa: E402
 #: Extensions that get unpickled or loaded as weights.
 TRACKED_SUFFIXES = {".pkl", ".pth", ".pt", ".safetensors", ".bin", ".joblib"}
 
+#: git check-ignore quotes any path containing a backslash unless -z is
+#: used, and the quotes end up in the parsed path so nothing ever
+#: matches. NUL separation sidesteps quoting entirely.
+NUL = chr(0)
+
 MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
 MANIFEST = MODELS_DIR / "checksums.json"
+
+
+def _git_ignored(paths: list[Path]) -> set[Path]:
+    """Which of *paths* git ignores, in one call.
+
+    Locally generated weights are deliberately untracked (they exceed
+    GitHub's 100 MB file limit and are reproducible from a fixed seed), so
+    pinning their digest protects nothing. Worse, it actively breaks a
+    legitimate retrain: CPU float reductions are not bit-deterministic
+    across thread schedules, so a correct retrain can produce a different
+    digest and the integrity check would then refuse to load it.
+
+    If git is unavailable, nothing is treated as ignored - the manifest
+    simply covers more than it needs to.
+    """
+    if not paths:
+        return set()
+    try:
+        result = subprocess.run(  # noqa: S603
+            # -z on both sides. Without it git *quotes* any path containing
+            # a backslash, as every path on Windows does, and the quotes end
+            # up inside the parsed path so nothing ever matches.
+            ["git", "check-ignore", "-z", "--stdin"],
+            input=NUL.join(str(p) for p in paths),
+            capture_output=True, text=True, cwd=MODELS_DIR.parent, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"  (could not consult git about ignored files: {exc})", file=sys.stderr)
+        return set()
+
+    return {
+        Path(entry).resolve()
+        for entry in result.stdout.split(NUL) if entry
+    }
 
 
 def build_manifest() -> dict[str, str]:
@@ -39,11 +79,20 @@ def build_manifest() -> dict[str, str]:
     and vak_inference both ship a ``label_encoder.pkl``, and one would
     shadow the other.
     """
+    candidates = [
+        path for path in sorted(MODELS_DIR.rglob("*"))
+        if path.is_file()
+        and path.suffix.lower() in TRACKED_SUFFIXES
+        and "__pycache__" not in path.parts
+    ]
+
+    ignored = _git_ignored(candidates)
+
     manifest: dict[str, str] = {}
-    for path in sorted(MODELS_DIR.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in TRACKED_SUFFIXES:
-            continue
-        if "__pycache__" in path.parts:
+    for path in candidates:
+        if path.resolve() in ignored:
+            print(f"  skipping {path.relative_to(MODELS_DIR).as_posix()} "
+                  f"(untracked - reproduced locally, not distributed)")
             continue
         key = path.relative_to(MODELS_DIR).as_posix()
         manifest[key] = file_digest(path)

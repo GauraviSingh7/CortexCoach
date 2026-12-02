@@ -302,3 +302,44 @@ def test_negation_does_not_reach_across_a_predicate():
 def test_negation_still_suppresses_the_term_it_governs():
     assert "happy" not in emotion.analyze_text_emotion("I am not happy about it")
     assert "great" not in emotion.analyze_text_emotion("I didn't really feel great")
+
+
+# -- Finding 9: VAK is reported, but never as a measurement ------------------
+#
+# The review's point was that the VAK result "appears correct by
+# coincidence" - it came from keyword matching, not the model. A trained
+# model now exists, but it was fine-tuned on labels derived from that same
+# keyword lexicon, and the learning-styles hypothesis it rests on has
+# repeatedly failed to replicate. So neither path earns confidence, and the
+# report has to say so rather than present three percentages as a finding.
+
+def test_vak_is_always_reported_as_low_confidence():
+    from backend.reporting.local_analyzer import LocalAnalyzer
+
+    scores = [{"visual": 0.6, "auditory": 0.2, "kinesthetic": 0.2, "confidence": 0.8}]
+
+    # "model" is what analysis_sources actually carries;
+    # "trained" is the model-status vocabulary. Both must work.
+    for source in ("heuristic", "trained", "model"):
+        confidence = LocalAnalyzer._vak_confidence({"vak": source}, scores)
+        assert confidence["low_confidence"] is True, source
+        assert confidence["source"] == source
+        assert confidence["scored_turns"] == 1
+        assert confidence["reason"], "a reason must be given, not just a flag"
+        assert "not an evidenced construct" in confidence["caveat"]
+        if source in ("trained", "model"):
+            assert "weak-labelled" in confidence["reason"], (
+                f"{source!r} must not be given the heuristic explanation"
+            )
+
+
+def test_vak_confidence_counts_only_turns_that_actually_scored():
+    from backend.reporting.local_analyzer import LocalAnalyzer
+
+    scores = [
+        {"visual": 0.6, "confidence": 0.8},
+        {"visual": 0.0, "confidence": 0.0},   # no signal - must not count
+        {"not": "a dict"},
+    ]
+    confidence = LocalAnalyzer._vak_confidence({"vak": "heuristic"}, scores)
+    assert confidence["scored_turns"] == 1

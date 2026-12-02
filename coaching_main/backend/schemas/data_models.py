@@ -129,6 +129,14 @@ class SessionReport(BaseModel):
     #: Mentions per theme, including those below the prominence floor.
     theme_breakdown: Dict[str, int] = {}
 
+    #: Standing caveat on ``learning_style_analysis``. VAK is reported
+    #: because the product has always reported it, but the learning-styles
+    #: hypothesis is not evidenced and there is no labelled corpus to train
+    #: against - so whichever path produced the numbers, they describe the
+    #: sensory language a client used rather than measuring a preference.
+    #: Carried in the report so a reader cannot see the figures without it.
+    learning_style_confidence: Dict[str, Any] = {}
+
     #: Whether the coach/coachee split can be trusted. Diarization that
     #: merges two voices onto one label makes every per-role number
     #: misleading, and that used to be invisible in the report.

@@ -253,3 +253,33 @@ correct answer to train toward and no public labelled corpus.
 Treat the output as a description of the sensory language a client used,
 not as a measured learning preference. It is reported with
 `low_confidence` set for that reason.
+
+## 11. Trained weights are reproduced, not committed
+
+The VAK checkpoint is ~255 MB. GitHub rejects any single file over
+100 MB, so it cannot be committed as an ordinary git object, and Git LFS
+would consume a quarter of the free quota for an artifact that is
+regenerated from a fixed seed in about twenty minutes.
+
+So transformer checkpoints are gitignored and reproduced instead:
+
+```bash
+python training/train_vak.py --epochs 1 --max-per-class 1200 --batch-size 32
+python training/write_checksums.py
+```
+
+The adapter detects the result and reports `trained` with no code change;
+without it the heuristic runs, which is a working state rather than a
+broken one. `metrics_vak.json` **is** committed, so a model's measured
+quality stays in the repository even when its weights do not.
+
+The three smaller artifacts (`model_lstm.pkl` 45 MB,
+`engagement_pipeline.pkl` 41 MB, `model_weight.pth`) are under the limit
+and remain tracked as before.
+
+`models/checksums.json` deliberately omits untracked weights.
+Pinning them would protect nothing — they are not distributed — and would
+actively break a legitimate retrain, because CPU float reductions are not
+bit-deterministic across thread schedules, so a correct retrain can
+produce a different digest and the integrity check would then refuse to
+load it.
