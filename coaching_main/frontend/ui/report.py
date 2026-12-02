@@ -9,6 +9,7 @@ from ui.panels import (
     render_model_status,
     render_provenance,
 )
+from ui.thresholds import format_metric
 
 
 def render_session_report():
@@ -39,8 +40,7 @@ def render_session_report():
 
     eff = report.get('coaching_effectiveness') or {}
     def _fmt(metric_key):
-        v = eff.get(metric_key)
-        return f"{v:.2f}" if isinstance(v, (int, float)) and v > 0 else "Not Available"
+        return format_metric(eff.get(metric_key))
 
     with col1:
         st.metric("Overall Effectiveness", _fmt('overall'))
