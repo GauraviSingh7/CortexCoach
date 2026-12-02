@@ -27,9 +27,18 @@ from backend.models.inference_engine import ModelInferenceEngine
 from backend.models.replay_processor import ReplayProcessor
 from backend.models.storage import ChromaDBStorage
 from backend.reporting import LocalAnalyzer
-from backend.schemas.data_models import AudioChunk, RealTimeFeedback, SessionReport
+from backend.schemas.data_models import (
+    RealTimeFeedback,
+    SessionReport,
+    SpeakerRevision,
+)
 
 logger = logging.getLogger(__name__)
+
+#: How long stop_session waits for already-queued turns to finish
+#: analysing. Generous because losing turns is worse than a slow stop,
+#: bounded because a wedged analyser must not hang the request.
+_STOP_DRAIN_TIMEOUT = 15.0
 
 #: How long to wait for Gemini before falling back to the local report.
 GEMINI_TIMEOUT_SECONDS = 20.0
@@ -173,22 +182,23 @@ class CoachingObserverSystem:
             raise RuntimeError("No active session to stop")
 
         logger.info("Stopping session %s", self.state.session_id)
-        self.session_active = False
 
-        # A source stopped mid-playback would otherwise keep pushing turns
-        # into a queue nobody drains.
+        # Order matters here, and it used to be wrong.
+        #
+        # Setting session_active = False first made _pipeline exit on its
+        # next iteration, so every turn still sitting in audio_queue was
+        # silently discarded - which is why stopping a 40-turn replay part
+        # way through produced a report built from ~22 turns while the UI
+        # had shown more. Stop the *source* first, drain what it already
+        # produced, and only then take the pipeline down.
+
+        # 1. Stop new turns arriving.
         if self.source_task and not self.source_task.done():
             self.source_task.cancel()
 
-        await asyncio.sleep(0.5)
-
-        if self.processing_task:
-            try:
-                await asyncio.wait_for(self.processing_task, timeout=3.0)
-            except asyncio.TimeoutError:
-                logger.warning("Processing task timed out; cancelling")
-                self.processing_task.cancel()
-
+        # Live mode: close the transcription stream before draining, so any
+        # final turns AssemblyAI delivers during teardown are still queued
+        # while the pipeline is running to receive them.
         if self.audio_processor:
             try:
                 await asyncio.wait_for(
@@ -196,6 +206,20 @@ class CoachingObserverSystem:
                 )
             except Exception as exc:
                 logger.warning("Error stopping audio processor: %s", exc)
+
+        # 2. Drain what is already queued, with a ceiling so a wedged
+        #    analyser cannot hang the stop request indefinitely.
+        await self._drain_queue(timeout=_STOP_DRAIN_TIMEOUT)
+
+        # 3. Now the pipeline can stop.
+        self.session_active = False
+
+        if self.processing_task:
+            try:
+                await asyncio.wait_for(self.processing_task, timeout=3.0)
+            except asyncio.TimeoutError:
+                logger.warning("Processing task timed out; cancelling")
+                self.processing_task.cancel()
 
         report = await self._build_report()
         self.last_report = report
@@ -246,6 +270,57 @@ class CoachingObserverSystem:
         )
         await self.broadcaster.send_playback_complete(turns=self.state.turn_count)
 
+    async def _apply_speaker_revision(self, revision: SpeakerRevision) -> None:
+        """Rewrite turns whose speaker AssemblyAI has since corrected.
+
+        Re-clustering can change who said what after the fact. Applying it
+        keeps the per-speaker metrics honest; dropping it (the old
+        behaviour) meant an early mislabel persisted for the whole session.
+        """
+        state = self.state
+        if not state or not revision.roles:
+            return
+
+        corrected = 0
+        for chunk in state.chunks:
+            new_role = revision.roles.get(chunk.speaker_id)
+            if new_role and new_role != chunk.speaker:
+                chunk.speaker = new_role
+                corrected += 1
+
+        for feedback in state.feedback_history:
+            new_role = revision.roles.get(getattr(feedback, "speaker_id", None))
+            if new_role and new_role != getattr(feedback, "speaker", None):
+                feedback.speaker = new_role
+
+        if corrected:
+            logger.info("Applied speaker revision to %d turn(s)", corrected)
+            await self.broadcaster.send_speaker_revision(
+                roles=revision.roles, corrected=corrected
+            )
+
+    async def _drain_queue(self, timeout: float) -> None:
+        """Let the pipeline finish everything already queued.
+
+        Returns as soon as the queue is empty and no chunk is mid-analysis,
+        or when *timeout* expires - a stuck analyser must not make the stop
+        request hang forever. Reports how many turns were abandoned if it
+        does time out, rather than losing them quietly.
+        """
+        deadline = asyncio.get_event_loop().time() + timeout
+
+        while asyncio.get_event_loop().time() < deadline:
+            if self.audio_queue.empty() and not self._processing_chunk:
+                return
+            await asyncio.sleep(0.05)
+
+        remaining = self.audio_queue.qsize()
+        if remaining:
+            logger.warning(
+                "Stop timed out with %d turn(s) still queued; they are not in "
+                "the report.", remaining
+            )
+
     async def _pipeline(self) -> None:
         logger.info("Processing pipeline started")
         while self.session_active:
@@ -266,15 +341,32 @@ class CoachingObserverSystem:
                 self._processing_chunk = False
         logger.info("Processing pipeline stopped")
 
-    async def _process_chunk(self, chunk: AudioChunk) -> None:
+    async def _process_chunk(self, chunk) -> None:
+        # Speaker revisions travel down the same queue so they are applied
+        # in order with the turns around them, not from the capture thread.
+        if isinstance(chunk, SpeakerRevision):
+            await self._apply_speaker_revision(chunk)
+            return
+
         if not chunk.is_final:
             await self.broadcaster.send_partial(chunk)
             return
 
         state = self.state
-        state.chunks.append(chunk)
 
-        result: TurnResult = await self._turn_processor.process(chunk, state.chunks)
+        # Analyse first, append second.
+        #
+        # This used to append to state.chunks *before* analysing. A throw in
+        # analysis then left a turn counted in `chunks` - and so in
+        # participants, the turn total and the transcript summary - with no
+        # matching entry in feedback_history, no sarcasm/digression/VAK
+        # record and no broadcast. The report's sections silently disagreed
+        # with each other about how long the session was. A turn now either
+        # lands everywhere or nowhere.
+        result: TurnResult = await self._turn_processor.process(
+            chunk, [*state.chunks, chunk]
+        )
+        state.chunks.append(chunk)
 
         suggestions = await self._suggestions.build(
             chunk=chunk,
@@ -323,12 +415,26 @@ class CoachingObserverSystem:
 
     # -- reporting ---------------------------------------------------------
 
+    def _speaker_confidence(self) -> Dict[str, Any]:
+        """Diarization quality for this session, from whichever processor ran."""
+        for processor in (self.audio_processor, self.file_processor):
+            router = getattr(processor, "router", None)
+            if router is not None and hasattr(router, "split_confidence"):
+                return router.split_confidence()
+        return {}
+
     async def _build_report(self) -> SessionReport:
         model_status = self.inference_engine.get_model_status()
         sources = self._turn_processor.sources if self._turn_processor else {}
         report_input = self.state.to_report_input(model_status, sources)
 
         local_payload = self.local_analyzer.generate_comprehensive_report(report_input)
+
+        # Say so when the coach/coachee split cannot be trusted. Many of the
+        # report's numbers are per-role, so a merged diarization makes them
+        # misleading rather than merely approximate - and that was invisible
+        # before: an 18/4 split on a 20/20 conversation looked like data.
+        local_payload["speaker_confidence"] = self._speaker_confidence()
 
         if self.gemini_analyzer and getattr(self.gemini_analyzer, "model", None):
             try:

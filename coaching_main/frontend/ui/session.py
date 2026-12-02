@@ -23,6 +23,8 @@ def _reset_session_ui() -> None:
     st.session_state.playback_finished = False
     st.session_state.playback_error = None
     st.session_state.report_is_stale = False
+    st.session_state.confirm_early_stop = False
+    st.session_state.session_type = None
 
 
 def start_session():
@@ -34,6 +36,7 @@ def start_session():
             _reset_session_ui()
             st.session_state.session_id = data["session_id"]
             st.session_state.session_active = True
+            st.session_state.session_type = "live"
 
             if not st.session_state.ws_client.connected:
                 if st.session_state.ws_client.connect():
@@ -63,6 +66,7 @@ def start_replay_session(transcript_path: str = "tests/data/sample_session.json"
             _reset_session_ui()
             st.session_state.session_id = data["session_id"]
             st.session_state.session_active = True
+            st.session_state.session_type = "replay"
 
             if not st.session_state.ws_client.connected:
                 if st.session_state.ws_client.connect():

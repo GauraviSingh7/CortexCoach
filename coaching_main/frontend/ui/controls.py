@@ -35,11 +35,37 @@ def render_control_panel():
                 st.rerun()
             
     with col2:
+        # A replay or file session has a known end. Stopping before it gets
+        # there used to discard whatever was still queued, so a 40-turn
+        # replay stopped early produced a report built from roughly half the
+        # conversation - and nothing said so. The backend now drains the
+        # queue on stop, but the button still warns, because stopping early
+        # genuinely does cut the session short.
+        session_type = st.session_state.get("session_type")
+        playback_finished = st.session_state.get("playback_finished", False)
+        mid_playback = (
+            st.session_state.session_active
+            and session_type in ("replay", "file")
+            and not playback_finished
+        )
+
         if st.button("⏹️ Stop Session", disabled=not st.session_state.session_active):
-            report = stop_session()
-            if report:
-                st.session_state.final_report = report
-            st.rerun()
+            if mid_playback and not st.session_state.get("confirm_early_stop"):
+                st.session_state.confirm_early_stop = True
+                st.rerun()
+            else:
+                st.session_state.confirm_early_stop = False
+                report = stop_session()
+                if report:
+                    st.session_state.final_report = report
+                st.rerun()
+
+    if st.session_state.get("confirm_early_stop"):
+        st.sidebar.warning(
+            "Playback has not finished. Stopping now ends the session on the "
+            "turns processed so far — press Stop again to confirm, or wait "
+            "for playback to complete for the full report."
+        )
     
     st.sidebar.caption(
         "No API keys? Replay the bundled 40-turn transcript through the "
@@ -102,7 +128,7 @@ def render_control_panel():
                 st.sidebar.success("✅ Backend Connected")
             else:
                 st.sidebar.error("❌ Backend Unhealthy")
-        except:
+        except Exception:  # noqa: BLE001 - any failure here means unreachable
             st.sidebar.error("❌ Backend Offline")
 
 

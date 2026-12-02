@@ -20,8 +20,9 @@ from assemblyai.streaming.v3 import (
     StreamingError,
 )
 
+from backend.models.audio_slicing import MAX_SECONDS_PER_TURN
 from backend.models.speaker_router import SpeakerRouter
-from backend.schemas.data_models import AudioChunk
+from backend.schemas.data_models import AudioChunk, SpeakerRevision
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,15 @@ _SILENCE_RMS = 3.0
 #: Ceiling on buffered frames (~20s). Bounded so a stalled consumer drops
 #: audio instead of growing the queue without limit.
 _QUEUE_MAX_FRAMES = 100
+
+#: 16-bit PCM.
+_SAMPLE_WIDTH = 2
+
+#: How much recent audio to keep for per-turn analysis. 120 s at
+#: 16 kHz mono 16-bit is ~3.8 MB - comfortably more than any single
+#: turn, and bounded so a long session does not grow without limit.
+_PCM_BUFFER_SECONDS = 120
+_PCM_BUFFER_BYTES = _PCM_BUFFER_SECONDS * _SAMPLE_RATE * _SAMPLE_WIDTH
 
 
 class AudioProcessor:
@@ -72,6 +82,23 @@ class AudioProcessor:
         # diarized speaker id and locks each role once, so a voice cannot
         # flip roles mid-session. Passing coach_speaker_id pins the mapping.
         self.router = SpeakerRouter(coach_speaker_id)
+        #: turn_order values already emitted as final. With format_turns=True
+        #: AssemblyAI sends an unformatted and a formatted end-of-turn event
+        #: for the same turn; counting both inflated turn totals and fed the
+        #: router duplicate evidence - and the unformatted copy has no
+        #: punctuation, so its "is this a question?" signal was always false.
+        self._final_turn_orders: set[int] = set()
+        #: turn_order -> diarization label we emitted, so a later
+        #: SpeakerRevision can be matched to the turn it corrects.
+        self._emitted_speakers: Dict[int, str] = {}
+        #: turn_order -> transcript, needed to rebuild router evidence
+        #: after a revision (the router scores wording, not just ids).
+        self._emitted_text: Dict[int, str] = {}
+        #: Rolling PCM of recent speech, so a completed turn can be
+        #: given the audio it corresponds to. Bounded: this is live
+        #: capture and an unbounded buffer is a slow memory leak.
+        self._pcm_buffer = bytearray()
+        self._pcm_lock = threading.Lock()
 
     async def start_live_transcription(self, audio_queue: asyncio.Queue, device_index=None):
         """Start live transcription with AssemblyAI streaming API"""
@@ -90,6 +117,15 @@ class AudioProcessor:
         self.client.on(StreamingEvents.Error, self._handle_error_wrapper)
         self.client.on(StreamingEvents.Begin, self._handle_begin)
         self.client.on(StreamingEvents.Termination, self._handle_termination)
+        # AssemblyAI re-clusters speakers server-side as it hears more audio
+        # and sends corrections for turns it has already delivered. Without
+        # this subscription those corrections were dropped, so an early
+        # mislabel stayed wrong for the rest of the session.
+        revision_event = getattr(StreamingEvents, "SpeakerRevision", None)
+        if revision_event is not None:
+            self.client.on(revision_event, self._handle_speaker_revision_wrapper)
+        else:  # pragma: no cover - older SDK without the event
+            logger.debug("This assemblyai SDK has no SpeakerRevision event; skipping.")
 
         # Connect with desired parameters
         try:
@@ -155,7 +191,17 @@ class AudioProcessor:
         try:
             self._frame_queue.put_nowait(in_data)
         except queue.Full:
+            # Dropped frames are dropped speech, and dropped speech is
+            # missing turns. This counter was incremented and never read by
+            # anything, so the loss was completely silent. Log the first
+            # one and then periodically - one line per frame would itself
+            # be a problem at 20 ms per frame.
             self._frames_dropped += 1
+            if self._frames_dropped == 1 or self._frames_dropped % 50 == 0:
+                logger.warning(
+                    "Audio capture queue is full - %d frame(s) dropped so far. "
+                    "Transcription will have gaps.", self._frames_dropped
+                )
         return (None, pyaudio.paContinue)
 
     def _read_frame(self, timeout: float = 0.5) -> bytes:
@@ -308,8 +354,45 @@ class AudioProcessor:
             frames += 1
             if frames % 25 == 0:  # roughly every 5 seconds
                 logger.debug("🎤 %d audio frames sent", frames)
+            # Keep a copy on the way past, so a finished turn can be
+            # handed its own audio. Before this, AudioChunk.audio_data
+            # was never populated in live mode either.
+            self._buffer_frame(data)
             yield data
         logger.info("🎤 Microphone loop ended after %d frames", frames)
+
+    def _buffer_frame(self, data: bytes) -> None:
+        """Append a captured frame to the rolling buffer, trimming the front."""
+        with self._pcm_lock:
+            self._pcm_buffer.extend(data)
+            excess = len(self._pcm_buffer) - _PCM_BUFFER_BYTES
+            if excess > 0:
+                del self._pcm_buffer[:excess]
+
+    def _take_turn_audio(self, duration_seconds: float) -> Optional[bytes]:
+        """The trailing *duration_seconds* of captured audio for a finished turn.
+
+        Approximate by construction. AssemblyAI tells us a turn ended and
+        how long it was, but not where it sat in our local capture stream,
+        and there is latency between the two. Taking the tail of the buffer
+        is close enough for prosodic features - pitch range, energy,
+        speaking rate - which is what audio emotion needs; it would not be
+        good enough for anything requiring exact word alignment.
+        """
+        if duration_seconds <= 0:
+            return None
+
+        wanted = int(
+            min(duration_seconds, MAX_SECONDS_PER_TURN)
+            * _SAMPLE_RATE
+            * _SAMPLE_WIDTH
+        )
+        wanted -= wanted % _SAMPLE_WIDTH
+
+        with self._pcm_lock:
+            if not self._pcm_buffer or wanted <= 0:
+                return None
+            return bytes(self._pcm_buffer[-wanted:])
 
     def _close_microphone(self) -> None:
         """Release the input device. Safe to call more than once."""
@@ -384,11 +467,32 @@ class AudioProcessor:
         )
         is_final = bool(getattr(event, "end_of_turn", True))
         duration = getattr(event, "audio_duration_seconds", 2.0)
+        turn_order = getattr(event, "turn_order", None)
 
-        # Diarization decides *who* is speaking; the router decides which
-        # role that speaker holds, once, from accumulated evidence. Only
-        # final turns contribute evidence - partials are fragments.
-        if is_final:
+        # With format_turns=True the same turn arrives twice as final: once
+        # unformatted, once formatted. Keep the formatted one (it is the
+        # later of the two and carries punctuation) and drop the repeat.
+        if is_final and turn_order is not None:
+            if turn_order in self._final_turn_orders:
+                is_formatted = bool(getattr(event, "turn_is_formatted", False))
+                if not is_formatted:
+                    logger.debug("Dropping duplicate final for turn %s", turn_order)
+                    return
+                # The formatted copy supersedes the unformatted one: let it
+                # through so downstream sees the punctuated text, but do not
+                # let the router count the turn twice.
+                logger.debug("Formatted copy of turn %s supersedes the raw one", turn_order)
+            else:
+                self._final_turn_orders.add(turn_order)
+                self._emitted_text[turn_order] = transcript_text
+                if speaker_id:
+                    self._emitted_speakers[turn_order] = speaker_id
+                # Diarization decides *who* is speaking; the router decides
+                # which role that speaker holds, once, from accumulated
+                # evidence. Only final turns contribute, and only once.
+                self.router.observe(speaker_id, transcript_text)
+        elif is_final:
+            # No turn_order on this event; fall back to the old behaviour.
             self.router.observe(speaker_id, transcript_text)
         speaker_label = self.router.role_for(speaker_id, transcript_text)
 
@@ -399,6 +503,10 @@ class AudioProcessor:
             speaker_id=speaker_id,
             transcript=transcript_text,
             is_final=is_final,
+            # Only final turns get audio: a partial is a fragment of a
+            # turn still in progress, and prosody over a fragment is
+            # misleading.
+            audio_data=self._take_turn_audio(duration) if is_final else None,
         )
         
         try:
@@ -406,6 +514,70 @@ class AudioProcessor:
             logger.info(f"📝 Transcription received: [{speaker_label}] {transcript_text[:50]}...")
         except Exception as e:
             logger.error(f"Error putting chunk in queue: {e}", exc_info=True)
+
+    def _handle_speaker_revision_wrapper(self, client: StreamingClient, event):
+        """Schedule the revision handler on the event loop (called off-thread)."""
+        if not self.event_loop:
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self._handle_speaker_revision(event), self.event_loop
+            )
+        except Exception as exc:
+            logger.error("Error scheduling speaker revision: %s", exc, exc_info=True)
+
+    async def _handle_speaker_revision(self, event) -> None:
+        """Apply AssemblyAI's server-side corrections to earlier turns.
+
+        The service re-clusters speakers as it hears more of the
+        conversation and sends back the turns whose labels changed. These
+        used to be dropped entirely, so a speaker mislabelled in the first
+        few seconds stayed mislabelled for the whole session - which is one
+        of the ways a balanced conversation ends up reported as lopsided.
+
+        The corrections are pushed onto the pipeline queue as a control
+        message; the orchestrator rewrites the affected turns.
+        """
+        revisions = getattr(event, "revisions", None) or []
+        if not revisions or not self.audio_queue:
+            return
+
+        applied: Dict[int, str] = {}
+        for item in revisions:
+            turn_order = getattr(item, "turn_order", None)
+            new_label = getattr(item, "speaker_label", None)
+            if turn_order is None or not new_label:
+                continue
+            previous = self._emitted_speakers.get(turn_order)
+            if previous == new_label:
+                continue
+            applied[turn_order] = new_label
+            self._emitted_speakers[turn_order] = new_label
+
+        if not applied:
+            return
+
+        logger.info("AssemblyAI revised speaker labels for %d turn(s)", len(applied))
+
+        # Rebuild the router's evidence from the corrected labels so role
+        # assignment reflects the final clustering, not the first guess.
+        self.router.reset_evidence()
+        for turn_order, label in sorted(self._emitted_speakers.items()):
+            text = self._emitted_text.get(turn_order, "")
+            self.router.observe(label, text)
+
+        try:
+            await self.audio_queue.put(
+                SpeakerRevision(
+                    revisions=applied,
+                    roles={
+                        label: self.router.role_for(label, "")
+                        for label in set(self._emitted_speakers.values())
+                    },
+                )
+            )
+        except Exception as exc:
+            logger.error("Could not queue speaker revision: %s", exc, exc_info=True)
 
     def _handle_error_wrapper(self, client: StreamingClient, error: StreamingError):
         """Wrapper for error handler"""
