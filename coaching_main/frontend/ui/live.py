@@ -11,6 +11,18 @@ from ui.analytics import (
     render_grow_phases,
 )
 from ui.session import get_session_status, process_real_time_updates
+from ui.thresholds import (
+    DIGRESSION_DRIFTING,
+    DIGRESSION_OFF_TOPIC,
+    SARCASM_DETECTED,
+    SARCASM_SINCERE,
+    authenticity_from_sarcasm,
+    dominant_emotion,
+    engagement_band,
+    focus_band,
+    focus_from_digression,
+    sarcasm_band,
+)
 
 
 def render_live_stats_banner():
@@ -27,26 +39,16 @@ def render_live_stats_banner():
     with col2:
         engagement = st.session_state.current_engagement
         engagement_pct = int(engagement * 100)
-        color = "🟢" if engagement > 0.6 else "🟡" if engagement > 0.3 else "🔴"
+        color, _ = engagement_band(engagement)
         delta = f"{engagement_pct-50}%" if engagement != 0.5 else None
         st.metric("Engagement", f"{color} {engagement_pct}%", delta=delta, help="Coachee engagement")
     
     with col3:
         # Topic Focus (inverse of digression)
         digression = st.session_state.current_digression
-        focus_score = 1 - digression
-        focus_pct = int(focus_score * 100)
-        
-        if digression < 0.3:
-            focus_icon = "🟢"
-            focus_label = "Focused"
-        elif digression < 0.6:
-            focus_icon = "🟡"
-            focus_label = "Drifting"
-        else:
-            focus_icon = "🔴"
-            focus_label = "Off-Topic"
-        
+        focus_pct = int(focus_from_digression(digression) * 100)
+        focus_icon, focus_label = focus_band(digression)
+
         st.metric(
             "Topic Focus", 
             f"{focus_icon} {focus_pct}%",
@@ -55,23 +57,13 @@ def render_live_stats_banner():
         )
     
     with col4:
-        # NEW: SARCASM INDICATOR
         sarcasm = st.session_state.current_sarcasm
-        sarcasm_pct = int(sarcasm * 100)
-        
-        if sarcasm < 0.3:
-            sarcasm_icon = "🟢"
-            sarcasm_label = "Genuine"
-        elif sarcasm < 0.6:
-            sarcasm_icon = "🟡"
-            sarcasm_label = "Possibly Sarcastic"
-        else:
-            sarcasm_icon = "😏"
-            sarcasm_label = "Sarcastic"
-        
+        authenticity_pct = int(authenticity_from_sarcasm(sarcasm) * 100)
+        sarcasm_icon, sarcasm_label = sarcasm_band(sarcasm)
+
         st.metric(
             "Tone Authenticity",
-            f"{sarcasm_icon} {100-sarcasm_pct}%",
+            f"{sarcasm_icon} {authenticity_pct}%",
             delta=sarcasm_label,
             help="Detects sarcasm/passive-aggression"
         )
@@ -128,17 +120,8 @@ def render_real_time_feedback():
     # Live Stats Banner
     render_live_stats_banner()
     
-    # Sarcasm Alert
-    if st.session_state.sarcasm_detected and st.session_state.current_sarcasm > 0.4:
-        st.error(f"😏 **Sarcasm Detected!** The current tone may indicate frustration, resistance, or passive-aggression. (Score: {st.session_state.current_sarcasm:.0%})")
-    
-    # Digression Alert
-    digression = st.session_state.current_digression
-    if digression > 0.6:
-        st.error(f"⚠️ **Conversation is drifting off-topic** (Digression: {digression:.0%})")
-    elif digression > 0.4:
-        st.warning(f"💡 **Topic focus decreasing** (Digression: {digression:.0%})")
-    
+    render_alerts()
+
     st.markdown("---")
     
     # Split transcript — full width
@@ -162,6 +145,28 @@ def render_real_time_feedback():
         render_emotion_tracking()
 
 
+def render_alerts() -> None:
+    """Surface conditions the coach should act on mid-session.
+
+    Thresholds come from `thresholds`, which takes the sarcasm one from
+    the backend. Previously this alerted from 0.4 while the backend only
+    *recorded* a detection at 0.45, so a turn could raise an alert here
+    and then be absent from the report's sarcasm summary.
+    """
+    sarcasm = st.session_state.current_sarcasm
+    if st.session_state.sarcasm_detected and sarcasm >= SARCASM_DETECTED:
+        st.error(
+            f"😏 **Sarcasm Detected!** The current tone may indicate frustration, "
+            f"resistance, or passive-aggression. (Score: {sarcasm:.0%})"
+        )
+
+    digression = st.session_state.current_digression
+    if digression > DIGRESSION_OFF_TOPIC:
+        st.error(f"⚠️ **Conversation is drifting off-topic** (Digression: {digression:.0%})")
+    elif digression > DIGRESSION_DRIFTING:
+        st.warning(f"💡 **Topic focus decreasing** (Digression: {digression:.0%})")
+
+
 def _utterance_card(msg: dict, streaming: bool = False) -> str:
     """Return an HTML card for one finalized (or in-progress) utterance."""
     ts        = datetime.fromtimestamp(msg['timestamp']).strftime("%H:%M:%S") if 'timestamp' in msg else ""
@@ -179,17 +184,18 @@ def _utterance_card(msg: dict, streaming: bool = False) -> str:
         meta   = f"GROW: <b>{grow}</b> &nbsp;·&nbsp; Engagement: {msg.get('engagement_score', 0):.0%}" if grow else ""
     else:
         border = '#6A1B9A'
-        primary_emotion = (
-            max(msg.get('emotion_trend', {}).items(), key=lambda x: x[1])[0].title()
-            if msg.get('emotion_trend') else ""
-        )
+        primary_emotion = dominant_emotion(msg.get('emotion_trend')).title()
         meta = f"Emotion: <b>{primary_emotion}</b> &nbsp;·&nbsp; Interest: {msg.get('engagement_score', 0):.0%}" if primary_emotion else ""
 
+    # speaker_id reaches here from the diarizer, or from the `speaker` field
+    # of a replay transcript, so it is not trusted input. The card is rendered
+    # with unsafe_allow_html, so escape it like the transcript above.
+    safe_speaker_id = html.escape(str(speaker_id).replace("SPEAKER_", "")) if speaker_id else ""
     id_badge   = (f'<span style="font-size:10px;border:1px solid {border};border-radius:3px;'
-                  f'padding:0 3px;opacity:.6;margin-left:4px;">Spk {speaker_id.replace("SPEAKER_","")}</span>'
+                  f'padding:0 3px;opacity:.6;margin-left:4px;">Spk {safe_speaker_id}</span>'
                   if speaker_id else "")
-    focus_dot  = "🟢" if digression < 0.3 else ("🟡" if digression < 0.6 else "🔴")
-    sarc_badge = "😏" if sarcasm > 0.6 else ("🤨" if sarcasm > 0.4 else "")
+    focus_dot, _ = focus_band(digression)
+    sarc_badge = "😏" if sarcasm >= SARCASM_DETECTED else ("🤨" if sarcasm >= SARCASM_SINCERE else "")
     streaming_indicator = ('<span style="display:inline-block;width:8px;height:8px;border-radius:50%;'
                            'background:#4CAF50;margin-left:6px;animation:pulse 1s infinite;"></span>'
                            if streaming else "")

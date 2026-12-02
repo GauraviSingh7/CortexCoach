@@ -66,7 +66,19 @@ class CustomUnpickler(pickle.Unpickler):
 
 
 def load_pickle_with_compatibility(file_path: Path):
-    """Open a pickle written by a training script, tolerating stale paths."""
+    """Open a pickle written by a training script, tolerating stale paths.
+
+    Unpickling executes whatever the file says to execute, and these files
+    are loaded at startup from a directory the upload endpoint used to be
+    able to write into. The digest check is the tripwire: artifacts only
+    change on a deliberate retrain, which regenerates the manifest.
+    """
+    from backend.config import settings  # noqa: PLC0415 - avoids an import cycle
+    from backend.security import verify_model_artifact  # noqa: PLC0415
+
+    if settings.verify_model_checksums:
+        verify_model_artifact(Path(file_path), settings.models_dir / "checksums.json")
+
     # The shipped pipeline is a joblib (numpy-pickle) file, so try joblib
     # first; CustomUnpickler is the fallback for plain pickles written by a
     # training script under __main__.
