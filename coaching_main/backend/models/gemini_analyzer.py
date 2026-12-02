@@ -22,37 +22,93 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
-import google.generativeai as genai
+from google import genai
+
+from backend.config import settings
 
 logger = logging.getLogger(__name__)
 
 
 class GeminiAnalyzer:
-    """Generates the narrative sections of a session report."""
+    """Generates the narrative sections of a session report.
 
-    # Requires google-generativeai>=0.8.0 for `gemini-2.5-flash`.
-    _MODEL_CANDIDATES = (
-        "gemini-2.5-flash", "gemini-1.5-flash", "gemini-1.5-pro", "gemini-pro",
-    )
+    Uses the Google Gen AI SDK (``google-genai``). The previous SDK,
+    ``google-generativeai``, was deprecated on 30 November 2025 and is no
+    longer maintained.
 
-    def __init__(self, api_key: str):
-        self.model = None
-        try:
-            genai.configure(api_key=api_key)
-        except Exception as exc:
-            logger.warning("Gemini configure() failed: %s. Gemini disabled.", exc)
+    Model ids are configuration, not constants. ``gemini-2.5-flash``, which
+    this class used to hardcode, reached its shutdown date on 1 December
+    2026 - requests to it are now silently rerouted, so pinning an id in
+    source means the code quietly stops doing what it says. Override with
+    ``GEMINI_MODEL`` / ``GEMINI_FALLBACK_MODELS``.
+    """
+
+    def __init__(self, api_key: str, model: Optional[str] = None,
+                 fallbacks: Optional[Sequence[str]] = None):
+        self.client = None
+        self.model_name: Optional[str] = None
+
+        # Candidate order: explicit argument, then the configured primary,
+        # then the configured fallbacks, de-duplicated but order-preserving.
+        candidates: List[str] = []
+        for name in [model, settings.gemini_model, *(fallbacks or settings.gemini_fallback_models)]:
+            if name and name not in candidates:
+                candidates.append(name)
+
+        if not api_key:
+            logger.info("No Gemini API key; reports will use local analysis only.")
             return
 
-        for candidate in self._MODEL_CANDIDATES:
-            try:
-                self.model = genai.GenerativeModel(candidate)
-                logger.info("Gemini model initialised: %s", candidate)
-                break
-            except Exception as exc:
-                logger.debug("Gemini model '%s' unavailable (%s)", candidate, exc)
+        try:
+            self.client = genai.Client(api_key=api_key)
+        except Exception as exc:
+            logger.warning("Gemini client construction failed: %s. Gemini disabled.", exc)
+            return
 
-        if not self.model:
-            logger.warning("No compatible Gemini model found; local reports only.")
+        # Constructing a client validates nothing, so ask the service which
+        # of the candidates it will actually serve. One cheap call at startup
+        # beats discovering a retired model id mid-report.
+        self.model_name = self._first_available(candidates)
+        if self.model_name:
+            logger.info("Gemini model selected: %s", self.model_name)
+        else:
+            logger.warning(
+                "None of the candidate Gemini models are available (%s); "
+                "falling back to %s and letting the first call decide.",
+                ", ".join(candidates), candidates[0],
+            )
+            self.model_name = candidates[0]
+
+    def _first_available(self, candidates: Sequence[str]) -> Optional[str]:
+        """Return the first candidate the API lists as usable, if we can tell.
+
+        A failure to list models is not fatal - the key may lack the
+        permission while still being able to generate - so this returns
+        ``None`` and the caller proceeds optimistically.
+        """
+        try:
+            available = {
+                m.name.removeprefix("models/")
+                for m in self.client.models.list()
+                if getattr(m, "name", None)
+            }
+        except Exception as exc:
+            logger.debug("Could not list Gemini models (%s); skipping availability check", exc)
+            return None
+
+        for candidate in candidates:
+            if candidate in available:
+                return candidate
+        return None
+
+    @property
+    def model(self):
+        """Back-compat shim: truthy when Gemini is usable.
+
+        Callers test ``if analyzer.model`` to decide whether to attempt a
+        narrative pass.
+        """
+        return self.client if self.model_name else None
 
     # -- report narration --------------------------------------------------
 
@@ -66,13 +122,15 @@ class GeminiAnalyzer:
         Only ``key_insights``, ``recommendations`` and ``transcript_summary``
         are returned; the caller keeps its own computed metrics.
         """
-        if not self.model:
+        if not self.client or not self.model_name:
             raise RuntimeError("Gemini model not available")
 
         computed = computed or {}
         prompt = self._build_prompt(session_data, computed)
-        response = await self.model.generate_content_async(prompt)
-        parsed = self._parse_json(response.text)
+        response = await self.client.aio.models.generate_content(
+            model=self.model_name, contents=prompt
+        )
+        parsed = self._parse_json(response.text or "")
 
         return {
             "key_insights": self._as_str_list(parsed.get("key_insights")),
@@ -108,6 +166,19 @@ Coverage: {self._fmt(computed.get('grow_coverage'))}
 
 COACHING EFFECTIVENESS
 {self._fmt(computed.get('coaching_effectiveness'))}
+
+QUESTIONING BREAKDOWN
+{self._fmt(computed.get('questioning')) or 'Not computed'}
+
+LISTENING BREAKDOWN
+{self._fmt(computed.get('listening')) or 'Not computed'}
+
+ENGAGEMENT
+{self._fmt(computed.get('engagement')) or 'Not computed'}
+
+THEMES
+{self._fmt(computed.get('themes')) or 'None identified'}
+Mentions per theme: {self._fmt(computed.get('theme_breakdown')) or 'n/a'}
 
 LEARNING STYLE (VAK)
 {self._fmt(computed.get('learning_style_analysis')) or 'Insufficient data'}

@@ -72,6 +72,16 @@ class LocalAnalyzer:
             ),
             "recommendations": build_recommendations(analysis),
             "transcript_summary": build_summary(analysis, chunks),
+            # These four were computed and then thrown away: effectiveness()
+            # reduces questioning and listening to one scalar each, and only
+            # the engagement average survived. The detail is what makes the
+            # report actionable ("4 of 18 questions were closed"), so carry
+            # it through to the report and the narrative pass.
+            "questioning": analysis.questions,
+            "listening": analysis.listening,
+            "engagement": analysis.engagement,
+            "themes": analysis.themes,
+            "theme_breakdown": analysis.theme_breakdown,
             "sarcasm_summary": sarcasm_analysis.summarize(sarcasm_records),
             "digression_summary": digression_analysis.summarize(digression_records),
             "model_status": session_data.get("model_status", {}),
